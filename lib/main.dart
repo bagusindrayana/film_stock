@@ -181,6 +181,7 @@ class _FilmStockScreenState extends State<FilmStockScreen>
   bool _isHolding = false;
   Offset _startPosition = Offset.zero;
   Timer? _intensitySliderTimer;
+  bool _isLongPressActive = false;
 
   GlobalKey<ScrollSnapListState> rightSliderKey = GlobalKey();
   GlobalKey<ScrollSnapListState> leftSliderKey = GlobalKey();
@@ -193,6 +194,13 @@ class _FilmStockScreenState extends State<FilmStockScreen>
   String? _selectedName;
 
   bool isLoading = false;
+
+  // Filter dialog variables
+  List<dynamic> filteredFilmStocks = [];
+  String searchQuery = '';
+  String filterType = 'all'; // 'all', 'bw', 'color'
+
+  ScrollController scrollController = ScrollController();
 
   void _hideStatusBar() {
     SystemChrome.setEnabledSystemUIMode(
@@ -212,6 +220,7 @@ class _FilmStockScreenState extends State<FilmStockScreen>
 
     setState(() {
       filmStocks = data;
+      filteredFilmStocks = data; // Initialize filtered list
     });
   }
 
@@ -285,6 +294,10 @@ class _FilmStockScreenState extends State<FilmStockScreen>
 
   @override
   void dispose() {
+    _longPressTimer?.cancel();
+    _intensitySliderTimer?.cancel();
+    _intentSub.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     configuration.dispose();
     //haldClut.dispose();
     super.dispose();
@@ -330,7 +343,7 @@ class _FilmStockScreenState extends State<FilmStockScreen>
   }
 
   Future<void> _pickImage() async {
-    if (_isHolding) {
+    if (_isHolding || _isLongPressActive) {
       return;
     }
     final result = await FilePicker.platform.pickFiles(
@@ -376,10 +389,6 @@ class _FilmStockScreenState extends State<FilmStockScreen>
       configuration.grain = 0.2;
 
       configuration.update();
-
-      // var filter = await loadImageFromAssets(filmStocks[selectedIndex]['path']);
-      // resultImage = applyHaldClut(inputImage!, filter, 16);
-      // setState(() {});
     } catch (e, t) {
       print(e);
       print(t);
@@ -516,7 +525,7 @@ class _FilmStockScreenState extends State<FilmStockScreen>
   }
 
   void _onPanUpdate(DragUpdateDetails details) {
-    if (_isHolding) {
+    if (_isHolding || _isLongPressActive) {
       return;
     }
     _isHolding = true;
@@ -554,11 +563,318 @@ class _FilmStockScreenState extends State<FilmStockScreen>
   void _onTapUp(TapUpDetails details) => _reset();
   void _onTapCancel() => _reset();
 
+  void _onLongPressStart(LongPressStartDetails details) {
+    // Only allow long press if an image is selected and we're not already processing
+    if (_selectedImage == null || isLoading || _isHolding) {
+      return;
+    }
+
+    // Check if the press is in the center area of the screen
+    final screenSize = MediaQuery.of(context).size;
+    final centerX = screenSize.width / 2;
+    final centerY = screenSize.height / 2;
+    final pressX = details.localPosition.dx;
+    final pressY = details.localPosition.dy;
+
+    // Define center area (within 150px radius from center)
+    final distanceX = (pressX - centerX).abs();
+    final distanceY = (pressY - centerY).abs();
+    final maxDistance = 150.0;
+
+    if (distanceX < maxDistance && distanceY < maxDistance) {
+      setState(() {
+        _isLongPressActive = true;
+      });
+
+      _longPressTimer = Timer(Duration(milliseconds: 1000), () {
+        if (_isLongPressActive && mounted && !isLoading) {
+          _showSaveDialog();
+        }
+      });
+    }
+  }
+
+  void _onLongPressEnd(LongPressEndDetails details) {
+    _resetLongPress();
+  }
+
+  void _onLongPressCancel() {
+    _resetLongPress();
+  }
+
+  void _resetLongPress() {
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    setState(() {
+      _isLongPressActive = false;
+    });
+  }
+
+  void _showSaveDialog() {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          backgroundColor: Colors.grey[800],
+          title: Text(
+            'Save Filtered Image',
+            style: TextStyle(color: Colors.white),
+          ),
+          content: Text(
+            'Do you want to save the current filtered image?',
+            style: TextStyle(color: Colors.grey[300]),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _resetLongPress();
+              },
+              child: Text('Cancel', style: TextStyle(color: Colors.grey[400])),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _resetLongPress();
+                saveResult();
+              },
+              child: Text('Save', style: TextStyle(color: Colors.blue[300])),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _filterFilmStocks() {
+    List<dynamic> filtered =
+        filmStocks.where((stock) {
+          final matchesSearch =
+              stock['alias'].toString().toLowerCase().contains(
+                searchQuery.toLowerCase(),
+              ) ||
+              stock['brand'].toString().toLowerCase().contains(
+                searchQuery.toLowerCase(),
+              ) ||
+              stock['number'].toString().toLowerCase().contains(
+                searchQuery.toLowerCase(),
+              );
+
+          final matchesType =
+              filterType == 'all'
+                  ? true
+                  : filterType == 'bw'
+                  ? stock['path'].toString().contains('bw')
+                  : filterType == 'color'
+                  ? !stock['path'].toString().contains('bw')
+                  : true;
+
+          return matchesSearch && matchesType;
+        }).toList();
+
+    setState(() {
+      filteredFilmStocks = filtered;
+    });
+  }
+
+  void _showFilterDialog() {
+    // Reset filters
+    searchQuery = '';
+    filterType = 'all';
+    filteredFilmStocks = List.from(filmStocks);
+
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return Dialog(
+              backgroundColor: Colors.grey[900],
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(0),
+              ),
+              child: Container(
+                width: MediaQuery.of(context).size.width * 0.9,
+                height: MediaQuery.of(context).size.height * 0.7,
+                padding: EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    // Header
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Select Filter',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w300,
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: Icon(Icons.close, color: Colors.grey[400]),
+                        ),
+                      ],
+                    ),
+                    SizedBox(height: 12),
+
+                    // Search bar
+                    Container(
+                      decoration: BoxDecoration(
+                        color: Colors.grey[800],
+                        borderRadius: BorderRadius.circular(0),
+                      ),
+                      child: TextField(
+                        style: TextStyle(color: Colors.white),
+                        decoration: InputDecoration(
+                          hintText: 'Search filters...',
+                          hintStyle: TextStyle(color: Colors.grey[400]),
+                          prefixIcon: Icon(
+                            Icons.search,
+                            color: Colors.grey[400],
+                          ),
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 12,
+                          ),
+                        ),
+                        onChanged: (value) {
+                          searchQuery = value;
+                          _filterFilmStocks();
+                          setDialogState(() {});
+                        },
+                      ),
+                    ),
+                    SizedBox(height: 12),
+
+                    // Filter chips
+                    Row(
+                      children: [
+                        _buildFilterChip('All', 'all', setDialogState),
+                        SizedBox(width: 8),
+                        _buildFilterChip('B&W', 'bw', setDialogState),
+                        SizedBox(width: 8),
+                        _buildFilterChip('Color', 'color', setDialogState),
+                      ],
+                    ),
+                    SizedBox(height: 16),
+
+                    // Filter list
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: filteredFilmStocks.length,
+                        itemBuilder: (context, index) {
+                          final stock = filteredFilmStocks[index];
+                          final isSelected =
+                              selectedIndex == filmStocks.indexOf(stock);
+
+                          return Container(
+                            margin: EdgeInsets.only(bottom: 8),
+                            decoration: BoxDecoration(
+                              color:
+                                  isSelected
+                                      ? Colors.blue[800]
+                                      : Colors.grey[800],
+                              borderRadius: BorderRadius.circular(0),
+                            ),
+                            child: ListTile(
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 4,
+                              ),
+                              title: Text(
+                                '${stock['brand']} ${stock['alias']} ${stock['number']}',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight:
+                                      isSelected
+                                          ? FontWeight.w500
+                                          : FontWeight.w300,
+                                ),
+                              ),
+                              subtitle: Text(
+                                stock['type'],
+                                style: TextStyle(
+                                  color: Colors.grey[400],
+                                  fontSize: 12,
+                                ),
+                              ),
+                              trailing:
+                                  isSelected
+                                      ? Icon(
+                                        Icons.check_circle,
+                                        color: Colors.blue[300],
+                                        size: 20,
+                                      )
+                                      : null,
+                              onTap: () {
+                                final originalIndex = filmStocks.indexOf(stock);
+
+                                scrollController.animateTo(
+                                  originalIndex * 150.0,
+                                  duration: Duration(milliseconds: 500),
+                                  curve: Curves.easeInOut,
+                                );
+                                // scrollController.jumpTo(originalIndex * 150.0);
+                                //_onFilterChange(originalIndex);
+                                Navigator.of(context).pop();
+                              },
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildFilterChip(
+    String label,
+    String value,
+    StateSetter setDialogState,
+  ) {
+    final isSelected = filterType == value;
+    return GestureDetector(
+      onTap: () {
+        filterType = value;
+        _filterFilmStocks();
+        setDialogState(() {});
+      },
+      child: Container(
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.blue[600] : Colors.grey[700],
+          borderRadius: BorderRadius.circular(0),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: isSelected ? FontWeight.w500 : FontWeight.w300,
+          ),
+        ),
+      ),
+    );
+  }
+
   void _reset() {
     _longPressTimer?.cancel();
     _longPressTimer = null;
     _isHolding = false;
     _startPosition = Offset.zero;
+    setState(() {
+      _isLongPressActive = false;
+    });
   }
 
   void _onVerticalDragUpdate(DragUpdateDetails details) {
@@ -647,11 +963,15 @@ class _FilmStockScreenState extends State<FilmStockScreen>
                       height: screenHeight,
                       child: Stack(
                         children: [
+                          //preview image
                           Positioned.fill(
                             child: GestureDetector(
                               onTap: _pickImage,
                               onPanUpdate: _onPanUpdate,
                               onTapUp: _onTapUp,
+                              onLongPressStart: _onLongPressStart,
+                              onLongPressEnd: _onLongPressEnd,
+                              onLongPressCancel: _onLongPressCancel,
                               child: Wrap(
                                 children: [
                                   Container(
@@ -701,6 +1021,7 @@ class _FilmStockScreenState extends State<FilmStockScreen>
                             ),
                           ),
 
+                          //bottom slider
                           Positioned(
                             bottom: bottom,
                             right: 0,
@@ -716,6 +1037,7 @@ class _FilmStockScreenState extends State<FilmStockScreen>
                                     width: double.infinity,
                                     height: 150,
                                     child: ScrollSnapList(
+                                      listController: scrollController,
                                       onItemFocus: _onFilterChange,
                                       updateOnScroll: true,
                                       itemSize: 150,
@@ -869,69 +1191,53 @@ class _FilmStockScreenState extends State<FilmStockScreen>
                             ),
                           ),
 
+                          //topbar
                           if (_selectedImage != null && texture != null) ...[
                             Positioned(
                               top: top,
                               left: 0,
-                              child: Container(
-                                color: Colors.grey[100],
-                                width: screenWidth / 2,
-                                height: 50,
-                                padding: EdgeInsets.all(6),
-                                child: Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: AutoSizeText(
-                                    "${filmStocks[selectedIndex]['type']}",
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w300,
+                              child: GestureDetector(
+                                onTap: _showFilterDialog,
+                                child: Container(
+                                  color: Colors.grey[100],
+                                  width: screenWidth / 2,
+                                  height: 50,
+                                  padding: EdgeInsets.all(6),
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: AutoSizeText(
+                                      "${filmStocks[selectedIndex]['type']}",
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w300,
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-
-                            // Positioned(
-                            //   top: 50,
-                            //   left: 0,
-                            //   child: Container(
-                            //     width: 100,
-                            //     color: Colors.grey[900],
-                            //     height: 50,
-                            //     padding: EdgeInsets.all(6),
-                            //     child: Align(
-                            //       alignment: Alignment.centerLeft,
-                            //       child: AutoSizeText(
-                            //         "INT : ${intensityIndex}",
-                            //         style: TextStyle(
-                            //           fontSize: 16,
-                            //           color: Colors.grey[100],
-                            //         ),
-                            //       ),
-                            //     ),
-                            //   ),
-                            // ),
                             Positioned(
                               top: top,
                               right: 0,
-                              child: Container(
-                                // color: Colors.grey[100],
-                                // width: 100,
-                                width: screenWidth / 2,
-                                color: Colors.grey[900],
-                                height: 50,
-                                padding: EdgeInsets.symmetric(
-                                  vertical: 6,
-                                  horizontal: 8,
-                                ),
-                                child: Align(
-                                  alignment: Alignment.centerRight,
-                                  child: AutoSizeText(
-                                    "${filmStocks[selectedIndex]['brand']}",
-                                    style: TextStyle(
-                                      fontSize: 24,
-                                      color: Colors.grey[100],
-                                      fontWeight: FontWeight.w300,
+                              child: GestureDetector(
+                                onTap: _showFilterDialog,
+                                child: Container(
+                                  width: screenWidth / 2,
+                                  color: Colors.grey[900],
+                                  height: 50,
+                                  padding: EdgeInsets.symmetric(
+                                    vertical: 6,
+                                    horizontal: 8,
+                                  ),
+                                  child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: AutoSizeText(
+                                      "${filmStocks[selectedIndex]['brand']}",
+                                      style: TextStyle(
+                                        fontSize: 24,
+                                        color: Colors.grey[100],
+                                        fontWeight: FontWeight.w300,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -985,6 +1291,54 @@ class _FilmStockScreenState extends State<FilmStockScreen>
                 child: Container(
                   color: Colors.grey.withAlpha(100),
                   child: Center(child: CircularProgressIndicator()),
+                ),
+              ),
+
+            // Long press indicator
+            if (_isLongPressActive)
+              Positioned.fill(
+                child: Container(
+                  color: Colors.black.withAlpha(100),
+                  child: Center(
+                    child: Container(
+                      padding: EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: Colors.grey[800],
+                        borderRadius: BorderRadius.circular(0),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withAlpha(100),
+                            blurRadius: 10,
+                            spreadRadius: 2,
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 30,
+                            height: 30,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 3,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                Colors.blue[300]!,
+                              ),
+                            ),
+                          ),
+                          SizedBox(height: 16),
+                          Text(
+                            'Hold to Save...',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w300,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
           ],
