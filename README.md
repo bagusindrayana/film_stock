@@ -41,7 +41,7 @@ When adding or changing catalog entries, keep each `path` in `metadata.json` ali
 
 ## Platform setup
 
-- **Android:** Image sharing is registered in `android/app/src/main/AndroidManifest.xml`. For a signed release, prepare a private keystore and `android/key.properties` with `keyAlias`, `keyPassword`, `storeFile`, and `storePassword` matching `android/app/build.gradle.kts`. Keep the keystore and properties file out of source control; `key.properties` is ignored by Git.
+- **Android:** Image sharing is registered in `android/app/src/main/AndroidManifest.xml`. Debug builds do not need signing files. For a signed release, prepare a private keystore and `android/key.properties` with `keyAlias`, `keyPassword`, `storeFile`, and `storePassword` matching `android/app/build.gradle.kts`. Keep the keystore and properties file out of source control; `key.properties` is ignored by Git.
 - **iOS:** Install Xcode and configure the app's signing team and provisioning profile in Xcode before creating a device or store release.
 
 The app's image picker, image export, and share-receiving behavior use the Flutter plugins declared in `pubspec.yaml`; check each plugin's platform support when targeting desktop or web.
